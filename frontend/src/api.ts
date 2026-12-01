@@ -1,0 +1,67 @@
+import type { ActiveFilter, PbixReport, VisualDataResult } from './types';
+
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
+function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
+export async function uploadPbixFile(file: File): Promise<PbixReport> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(apiUrl('/api/upload'), {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Error al subir archivo' }));
+    throw new Error(err.detail || 'Error al subir archivo');
+  }
+  return res.json();
+}
+
+export async function loadDemoPbix(): Promise<PbixReport> {
+  const res = await fetch(apiUrl('/api/demo'), { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Error al cargar demo' }));
+    throw new Error(err.detail || 'Error al cargar demo');
+  }
+  return res.json();
+}
+
+export async function queryReportPage(
+  reportId: string,
+  pageId: string,
+  filters: ActiveFilter[]
+): Promise<{ pageId: string; visuals: Record<string, VisualDataResult> }> {
+  const res = await fetch(apiUrl(`/api/reports/${encodeURIComponent(reportId)}/query`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      pageId,
+      filters: filters.map((f) => ({
+        table: f.table,
+        column: f.column,
+        values: f.values,
+        sourceVisualId: f.sourceVisualId,
+      })),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error('Error consultando datos de la página');
+  }
+  return res.json();
+}
+
+export async function fetchTablePreview(
+  reportId: string,
+  tableName: string
+): Promise<{ table: string; totalRows: number; columns: string[]; rows: Record<string, unknown>[] }> {
+  const res = await fetch(
+    apiUrl(`/api/reports/${encodeURIComponent(reportId)}/tables/${encodeURIComponent(tableName)}?limit=200`)
+  );
+  if (!res.ok) {
+    throw new Error('Error cargando tabla');
+  }
+  return res.json();
+}
