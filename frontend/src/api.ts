@@ -1,4 +1,4 @@
-import type { ActiveFilter, PbixReport, VisualDataResult } from './types';
+import type { ActiveFilter, PbixReport, VisualConfig, VisualDataResult } from './types';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
@@ -32,7 +32,8 @@ export async function loadDemoPbix(): Promise<PbixReport> {
 export async function queryReportPage(
   reportId: string,
   pageId: string,
-  filters: ActiveFilter[]
+  filters: ActiveFilter[],
+  visualsOverride?: VisualConfig[]
 ): Promise<{ pageId: string; visuals: Record<string, VisualDataResult> }> {
   const res = await fetch(apiUrl(`/api/reports/${encodeURIComponent(reportId)}/query`), {
     method: 'POST',
@@ -45,6 +46,7 @@ export async function queryReportPage(
         values: f.values,
         sourceVisualId: f.sourceVisualId,
       })),
+      ...(visualsOverride ? { visualsOverride } : {}),
     }),
   });
   if (!res.ok) {

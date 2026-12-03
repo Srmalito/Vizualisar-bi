@@ -44,6 +44,7 @@ class FilterItem(BaseModel):
 class PageQueryRequest(BaseModel):
     pageId: str
     filters: List[FilterItem] = []
+    visualsOverride: Optional[List[Dict[str, Any]]] = None
 
 
 def _public_report_payload(report_id: str, parsed: Dict[str, Any]) -> Dict[str, Any]:
@@ -113,9 +114,12 @@ def query_report_page(report_id: str, req: PageQueryRequest) -> Dict[str, Any]:
     if not parsed:
         raise HTTPException(status_code=404, detail="Reporte no encontrado o sesión expirada")
 
-    page = next((p for p in parsed["pages"] if p["id"] == req.pageId), None)
-    if not page:
-        raise HTTPException(status_code=404, detail="Página no encontrada")
+    if req.visualsOverride is not None:
+        page = {"id": req.pageId, "visuals": req.visualsOverride}
+    else:
+        page = next((p for p in parsed["pages"] if p["id"] == req.pageId), None)
+        if not page:
+            raise HTTPException(status_code=404, detail="Página no encontrada")
 
     filters_dicts = [f.model_dump() for f in req.filters]
     visuals_data = query_page(
