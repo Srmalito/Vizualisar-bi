@@ -311,11 +311,23 @@ def _build_auto_pages_for_table(
         )
         kpi_specs.append((nc, _meas_bind(table_name, m_name, nc)))
 
-    # Fill remaining KPI slots with distinct counts of IDs or key dimensions
-    distinct_candidates = id_cols + [d for d in all_dims if d not in id_cols]
+    # Fill remaining KPI slots with distinct counts (skip ~100%-unique row-ID columns when better options exist)
+    n_rows = max(1, len(df))
+    priority_ids = [
+        c
+        for c in id_cols
+        if (df[c].nunique(dropna=True) / n_rows) < 0.99
+        or any(k in c.lower() for k in ("cliente", "dni", "ruc", "vendedor"))
+    ]
+    fallback_ids = [c for c in id_cols if c not in priority_ids]
+    distinct_candidates = priority_ids + [d for d in all_dims if d not in id_cols] + fallback_ids
     for dc in distinct_candidates:
         if len(kpi_specs) >= 4:
             break
+        # Avoid showing a distinct count identical to Total Registros unless no other choice
+        uniq_cnt = int(df[dc].nunique(dropna=True))
+        if uniq_cnt >= int(n_rows * 0.995) and len(distinct_candidates) > 4:
+            continue
         m_name = f"Únicos {dc}"
         measures.append(
             {
@@ -327,14 +339,22 @@ def _build_auto_pages_for_table(
         )
         kpi_specs.append((f"{dc} (Únicos)", _meas_bind(table_name, m_name, f"{dc} (Únicos)")))
 
-    # Pick distinct dimensions for slicers & charts
+    # Pick distinct dimensions for slicers & charts (never repeat a dimension on the same page)
     slicer_dims = (low_dims + [d for d in all_dims if d not in low_dims])[:4]
     donut_dim = low_dims[0] if low_dims else (all_dims[0] if all_dims else None)
 
-    chart_dims = [d for d in med_dims if d != donut_dim] + [d for d in all_dims if d != donut_dim and d not in med_dims]
-    bar_dim_1 = chart_dims[0] if len(chart_dims) > 0 else donut_dim
-    col_dim_2 = chart_dims[1] if len(chart_dims) > 1 else bar_dim_1
-    bar_dim_3 = chart_dims[2] if len(chart_dims) > 2 else col_dim_2
+    chart_dims = [d for d in med_dims if d != donut_dim] + [
+        d for d in all_dims if d != donut_dim and d not in med_dims
+    ]
+    dim_queue = list(chart_dims)
+
+    def _pop_dim() -> Optional[str]:
+        return dim_queue.pop(0) if dim_queue else None
+
+    main_col_dim = None if time_col else _pop_dim()
+    bar_dim_1 = _pop_dim()
+    col_dim_2 = _pop_dim()
+    bar_dim_3 = _pop_dim() or col_dim_2 or main_col_dim
 
     # ================= PAGE 1: RESUMEN EJECUTIVO =================
     p1_visuals: List[Dict[str, Any]] = [
@@ -430,7 +450,7 @@ def _build_auto_pages_for_table(
                 },
             )
         )
-    elif bar_dim_1:
+    elif main_col_dim:
         p1_visuals.append(
             _make_visual(
                 vid=f"{table_name}_main_col",
@@ -440,10 +460,10 @@ def _build_auto_pages_for_table(
                 width=790,
                 height=245,
                 z=8,
-                title=f"{metric_label} por {bar_dim_1}",
+                title=f"{metric_label} por {main_col_dim}",
                 show_title=True,
                 bindings={
-                    "Category": [_col_bind(table_name, bar_dim_1)],
+                    "Category": [_col_bind(table_name, main_col_dim)],
                     "Y": [primary_metric_bind],
                 },
             )
