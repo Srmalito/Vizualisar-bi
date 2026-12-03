@@ -67,3 +67,38 @@ export async function fetchTablePreview(
   }
   return res.json();
 }
+
+export async function exportFilteredData(
+  reportId: string,
+  filters: ActiveFilter[],
+  format: 'xlsx' | 'csv',
+  fallbackFilename: string
+): Promise<void> {
+  const res = await fetch(
+    apiUrl(`/api/reports/${encodeURIComponent(reportId)}/export?format=${format}`),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filters: filters.map((f) => ({
+          table: f.table,
+          column: f.column,
+          values: f.values,
+          sourceVisualId: f.sourceVisualId,
+        })),
+      }),
+    }
+  );
+  if (!res.ok) {
+    throw new Error('Error al exportar los datos filtrados');
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${fallbackFilename}_filtrado.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

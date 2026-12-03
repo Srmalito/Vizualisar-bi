@@ -6,18 +6,25 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
   Legend,
   Line,
   LineChart,
   Pie,
   PieChart,
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
+  Radar,
+  RadarChart,
   ResponsiveContainer,
   Tooltip,
+  Treemap,
   XAxis,
   YAxis,
 } from 'recharts';
 import { ChevronDown, Filter, Layers, X } from 'lucide-react';
-import type { ActiveFilter, ReportTheme, VisualConfig, VisualDataResult } from '../types';
+import type { ActiveFilter, DataLabelMode, ReportTheme, VisualConfig, VisualDataResult } from '../types';
 import { formatAxisTick, formatMetricValue } from '../utils/format';
 
 interface VisualRendererProps {
@@ -28,6 +35,22 @@ interface VisualRendererProps {
   activeFilters: ActiveFilter[];
   onToggleFilter: (table: string, column: string, value: string, sourceVisualId: string, multi?: boolean) => void;
   onClearVisualFilter: (sourceVisualId: string) => void;
+}
+
+const RADIAN = Math.PI / 180;
+
+function formatDataLabel(
+  val: number,
+  total: number,
+  mode: DataLabelMode,
+  seriesLabel = ''
+): string {
+  if (mode === 'none') return '';
+  const pct = total > 0 ? (val / total) * 100 : 0;
+  const valStr = formatMetricValue(val, seriesLabel);
+  if (mode === 'value') return valStr;
+  if (mode === 'percent') return `${pct.toFixed(pct >= 10 ? 0 : 1)}%`;
+  return `${valStr} (${pct.toFixed(0)}%)`;
 }
 
 export const VisualRenderer: React.FC<VisualRendererProps> = ({
@@ -361,12 +384,25 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
   const series = data?.series || [];
   const catTable = data?.categoryTable;
   const catCol = data?.categoryColumn;
+  const primarySeriesKey = series[0] || 'value';
+  const primaryTotal = chartData.reduce((acc, row) => acc + (Number(row[primarySeriesKey]) || 0), 0);
 
   const handleCategoryClick = (entryName: string) => {
     if (catTable && catCol && entryName) {
       onToggleFilter(catTable, catCol, entryName, visual.id, false);
     }
   };
+
+  // Smart default data label mode per chart type
+  const effectiveLabelMode: DataLabelMode =
+    visual.dataLabelMode ||
+    (['pieChart', 'donutChart'].includes(visual.visualType)
+      ? 'percent'
+      : ['funnel', 'treemap'].includes(visual.visualType)
+        ? 'both'
+        : series.length === 1 && !['lineChart', 'areaChart', 'radarChart'].includes(visual.visualType)
+          ? 'value'
+          : 'none');
 
   const renderChartBody = () => {
     if (!data || data.kind === 'no_data' || data.kind === 'empty' || chartData.length === 0) {
@@ -394,47 +430,248 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
       vt === 'hundredPercentStackedBarChart';
     const isStacked = vt.toLowerCase().includes('stacked');
 
-    // PIE / DONUT
+    // PIE / DONUT with inside labels (number / % / both)
     if (vt === 'pieChart' || vt === 'donutChart') {
-      const valKey = series[0] || 'value';
+      const valKey = primarySeriesKey;
+      const isDonut = vt === 'donutChart';
+
+      const renderPieLabel = (props: {
+        cx?: number;
+        cy?: number;
+        midAngle?: number;
+        innerRadius?: number;
+        outerRadius?: number;
+        percent?: number;
+        value?: number;
+      }) => {
+        if (effectiveLabelMode === 'none') return null;
+        const { cx = 0, cy = 0, midAngle = 0, innerRadius = 0, outerRadius = 0, percent = 0, value = 0 } = props;
+        if (percent < 0.05) return null; // avoid overlapping tiny slices
+        const radius = isDonut
+          ? innerRadius + (outerRadius - innerRadius) * 0.52
+          : outerRadius * 0.62;
+        const x = cx + radius * Math.cos(-midAngle * RADIAN);
+        const y = cy + radius * Math.sin(-midAngle * RADIAN);
+        const label = formatDataLabel(value, primaryTotal, effectiveLabelMode, valKey);
+        return (
+          <text
+            x={x}
+            y={y}
+            fill="#FFFFFF"
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={effectiveLabelMode === 'both' ? 10 : 11}
+            fontWeight={700}
+            style={{ pointerEvents: 'none', textShadow: '0 1px 2px rgba(0,0,0,0.45)' }}
+          >
+            {label}
+          </text>
+        );
+      };
+
+      return (
+        <div className="w-full h-full relative">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie
+                data={chartData}
+                dataKey={valKey}
+                nameKey="name"
+                cx="50%"
+                cy="48%"
+                innerRadius={isDonut ? '46%' : 0}
+                outerRadius="80%"
+                paddingAngle={2}
+                label={effectiveLabelMode !== 'none' ? renderPieLabel : false}
+                labelLine={false}
+                onClick={(entry) => handleCategoryClick(String(entry.name))}
+                className="cursor-pointer outline-none"
+              >
+                {chartData.map((entry, idx) => {
+                  const name = String(entry.name);
+                  const dimmed = selectedValues.size > 0 && !selectedValues.has(name);
+                  return (
+                    <Cell
+                      key={`cell-${idx}`}
+                      fill={colors[idx % colors.length]}
+                      fillOpacity={dimmed ? 0.3 : 1}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.5}
+                    />
+                  );
+                })}
+              </Pie>
+              <Tooltip
+                formatter={(value: unknown, name: unknown) => {
+                  const num = Number(value) || 0;
+                  const pct = primaryTotal > 0 ? ((num / primaryTotal) * 100).toFixed(1) : '0.0';
+                  return [`${formatMetricValue(num, String(valKey))} (${pct}%)`, String(name)];
+                }}
+                contentStyle={{ fontSize: '12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}
+              />
+              <Legend wrapperStyle={{ fontSize: '11px' }} />
+            </PieChart>
+          </ResponsiveContainer>
+          {isDonut && effectiveLabelMode !== 'none' && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pb-6">
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Total</span>
+              <span className="text-sm font-bold text-slate-800">
+                {formatMetricValue(primaryTotal, valKey)}
+              </span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // FUNNEL (Embudo)
+    if (vt === 'funnel') {
+      const valKey = primarySeriesKey;
+      const maxVal = Math.max(...chartData.map((d) => Number(d[valKey]) || 0), 1);
+      return (
+        <div className="w-full h-full flex flex-col justify-center gap-1.5 px-3 py-1 overflow-y-auto">
+          {chartData.slice(0, 8).map((entry, idx) => {
+            const name = String(entry.name);
+            const val = Number(entry[valKey]) || 0;
+            const widthPct = Math.max(18, (val / maxVal) * 100);
+            const dimmed = selectedValues.size > 0 && !selectedValues.has(name);
+            const lbl = formatDataLabel(val, primaryTotal, effectiveLabelMode === 'none' ? 'both' : effectiveLabelMode, valKey);
+            return (
+              <div
+                key={name}
+                onClick={() => handleCategoryClick(name)}
+                className="flex items-center gap-2 cursor-pointer group"
+                style={{ opacity: dimmed ? 0.35 : 1 }}
+              >
+                <span className="w-24 text-[11px] font-medium text-slate-600 truncate text-right shrink-0" title={name}>
+                  {name}
+                </span>
+                <div className="flex-1 flex justify-center">
+                  <div
+                    style={{
+                      width: `${widthPct}%`,
+                      backgroundColor: colors[idx % colors.length],
+                    }}
+                    className="h-6 rounded-md flex items-center justify-center px-2 text-[11px] font-bold text-white shadow-2xs transition-all group-hover:brightness-110 truncate"
+                  >
+                    {lbl}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    // TREEMAP (Mapa de árbol)
+    if (vt === 'treemap') {
+      const valKey = primarySeriesKey;
+      const treeData = chartData.map((d, idx) => ({
+        name: String(d.name),
+        size: Math.max(0.01, Number(d[valKey]) || 0),
+        fill: colors[idx % colors.length],
+      }));
+
+      const CustomTreeTile = (props: {
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+        name?: string;
+        size?: number;
+        index?: number;
+      }) => {
+        const { x = 0, y = 0, width = 0, height = 0, name = '', size = 0, index = 0 } = props;
+        const fill = colors[index % colors.length];
+        const dimmed = selectedValues.size > 0 && !selectedValues.has(name);
+        const lbl = formatDataLabel(size, primaryTotal, effectiveLabelMode === 'none' ? 'percent' : effectiveLabelMode, valKey);
+        return (
+          <g onClick={() => handleCategoryClick(name)} style={{ cursor: 'pointer' }}>
+            <rect
+              x={x}
+              y={y}
+              width={width}
+              height={height}
+              rx={4}
+              fill={fill}
+              fillOpacity={dimmed ? 0.3 : 0.92}
+              stroke="#FFFFFF"
+              strokeWidth={2}
+            />
+            {width > 54 && height > 30 && (
+              <text
+                x={x + width / 2}
+                y={y + height / 2 - (height > 44 ? 6 : 0)}
+                textAnchor="middle"
+                fill="#FFFFFF"
+                fontSize={11}
+                fontWeight={600}
+              >
+                {name.length > Math.floor(width / 7) ? `${name.slice(0, Math.floor(width / 7) - 1)}…` : name}
+              </text>
+            )}
+            {width > 54 && height > 44 && lbl && (
+              <text
+                x={x + width / 2}
+                y={y + height / 2 + 10}
+                textAnchor="middle"
+                fill="rgba(255,255,255,0.92)"
+                fontSize={10}
+                fontWeight={700}
+              >
+                {lbl}
+              </text>
+            )}
+          </g>
+        );
+      };
+
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
-            <Pie
-              data={chartData}
-              dataKey={valKey}
-              nameKey="name"
-              cx="50%"
-              cy="50%"
-              innerRadius={vt === 'donutChart' ? '48%' : 0}
-              outerRadius="78%"
-              paddingAngle={2}
-              onClick={(entry) => handleCategoryClick(String(entry.name))}
-              className="cursor-pointer outline-none"
-            >
-              {chartData.map((entry, idx) => {
-                const name = String(entry.name);
-                const dimmed = selectedValues.size > 0 && !selectedValues.has(name);
-                return (
-                  <Cell
-                    key={`cell-${idx}`}
-                    fill={colors[idx % colors.length]}
-                    fillOpacity={dimmed ? 0.3 : 1}
-                    stroke="#FFFFFF"
-                    strokeWidth={1.5}
-                  />
-                );
-              })}
-            </Pie>
+          <Treemap
+            data={treeData}
+            dataKey="size"
+            stroke="#FFFFFF"
+            content={<CustomTreeTile />}
+          >
+            <Tooltip
+              formatter={(value: unknown) => [formatMetricValue(Number(value), valKey), valKey]}
+              contentStyle={{ fontSize: '12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}
+            />
+          </Treemap>
+        </ResponsiveContainer>
+      );
+    }
+
+    // RADAR CHART
+    if (vt === 'radarChart') {
+      return (
+        <ResponsiveContainer width="100%" height="100%">
+          <RadarChart data={chartData.slice(0, 10)} cx="50%" cy="50%" outerRadius="72%">
+            <PolarGrid stroke="#E2E8F0" />
+            <PolarAngleAxis dataKey="name" tick={{ fontSize: 10, fill: '#475569' }} />
+            <PolarRadiusAxis tick={{ fontSize: 9, fill: '#94A3B8' }} tickFormatter={formatAxisTick} />
             <Tooltip
               formatter={(value: unknown, name: unknown) => [
-                formatMetricValue(Number(value), String(valKey)),
+                formatMetricValue(Number(value), String(name)),
                 String(name),
               ]}
               contentStyle={{ fontSize: '12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}
             />
-            <Legend wrapperStyle={{ fontSize: '11px' }} />
-          </PieChart>
+            {series.length > 1 && <Legend wrapperStyle={{ fontSize: '11px' }} />}
+            {series.map((s, idx) => (
+              <Radar
+                key={s}
+                name={s}
+                dataKey={s}
+                stroke={colors[idx % colors.length]}
+                fill={colors[idx % colors.length]}
+                fillOpacity={0.28}
+                strokeWidth={2}
+              />
+            ))}
+          </RadarChart>
         </ResponsiveContainer>
       );
     }
@@ -444,7 +681,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
       const ChartComp = vt === 'areaChart' ? AreaChart : LineChart;
       return (
         <ResponsiveContainer width="100%" height="100%">
-          <ChartComp data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+          <ChartComp data={chartData} margin={{ top: 14, right: 16, left: 0, bottom: 4 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
             <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} axisLine={{ stroke: '#E2E8F0' }} />
             <YAxis tickFormatter={formatAxisTick} tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} axisLine={false} width={48} />
@@ -491,7 +728,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
           <BarChart
             data={chartData}
             layout="vertical"
-            margin={{ top: 6, right: 18, left: 8, bottom: 4 }}
+            margin={{ top: 6, right: effectiveLabelMode !== 'none' ? 52 : 18, left: 8, bottom: 4 }}
           >
             <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" horizontal={false} />
             <XAxis type="number" tickFormatter={formatAxisTick} tick={{ fontSize: 10, fill: '#64748B' }} axisLine={false} tickLine={false} />
@@ -504,10 +741,11 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
               tickLine={false}
             />
             <Tooltip
-              formatter={(value: unknown, name: unknown) => [
-                formatMetricValue(Number(value), String(name)),
-                String(name),
-              ]}
+              formatter={(value: unknown, name: unknown) => {
+                const num = Number(value) || 0;
+                const pct = primaryTotal > 0 ? ((num / primaryTotal) * 100).toFixed(1) : '0.0';
+                return [`${formatMetricValue(num, String(name))} (${pct}%)`, String(name)];
+              }}
               contentStyle={{ fontSize: '12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}
             />
             {series.length > 1 && <Legend wrapperStyle={{ fontSize: '11px' }} />}
@@ -533,6 +771,14 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                       />
                     );
                   })}
+                {series.length === 1 && effectiveLabelMode !== 'none' && (
+                  <LabelList
+                    dataKey={s}
+                    position="right"
+                    formatter={(v: unknown) => formatDataLabel(Number(v) || 0, primaryTotal, effectiveLabelMode, s)}
+                    style={{ fontSize: '10px', fontWeight: 600, fill: '#334155' }}
+                  />
+                )}
               </Bar>
             ))}
           </BarChart>
@@ -540,10 +786,13 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
       );
     }
 
-    // DEFAULT: COLUMN CHART (also handles stackedColumnChart, combo, funnel, treemap fallback)
+    // DEFAULT: COLUMN CHART
     return (
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={chartData} margin={{ top: 8, right: 14, left: 0, bottom: 4 }}>
+        <BarChart
+          data={chartData}
+          margin={{ top: effectiveLabelMode !== 'none' ? 18 : 8, right: 14, left: 0, bottom: 4 }}
+        >
           <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
           <XAxis
             dataKey="name"
@@ -559,10 +808,11 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
             width={48}
           />
           <Tooltip
-            formatter={(value: unknown, name: unknown) => [
-              formatMetricValue(Number(value), String(name)),
-              String(name),
-            ]}
+            formatter={(value: unknown, name: unknown) => {
+              const num = Number(value) || 0;
+              const pct = primaryTotal > 0 ? ((num / primaryTotal) * 100).toFixed(1) : '0.0';
+              return [`${formatMetricValue(num, String(name))} (${pct}%)`, String(name)];
+            }}
             contentStyle={{ fontSize: '12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}
           />
           {series.length > 1 && <Legend wrapperStyle={{ fontSize: '11px' }} />}
@@ -588,6 +838,14 @@ export const VisualRenderer: React.FC<VisualRendererProps> = ({
                     />
                   );
                 })}
+              {series.length === 1 && effectiveLabelMode !== 'none' && (
+                <LabelList
+                  dataKey={s}
+                  position="top"
+                  formatter={(v: unknown) => formatDataLabel(Number(v) || 0, primaryTotal, effectiveLabelMode, s)}
+                  style={{ fontSize: '10px', fontWeight: 600, fill: '#334155' }}
+                />
+              )}
             </Bar>
           ))}
         </BarChart>

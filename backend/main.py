@@ -1,14 +1,17 @@
+import io
 import os
 import uuid
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+import pandas as pd
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from demo_pbix import build_demo_pbix_bytes, ensure_sample_file
 from pbix_parser import _df_to_records_safe, parse_pbix_bytes
-from query_engine import query_page
+from query_engine import _apply_filters, query_page
 from tabular_parser import parse_tabular_bytes
 
 app = FastAPI(title="PBIX Viewer API", version="1.0.0")
@@ -130,6 +133,64 @@ def query_report_page(report_id: str, req: PageQueryRequest) -> Dict[str, Any]:
         filters=filters_dicts,
     )
     return {"pageId": req.pageId, "visuals": visuals_data}
+
+
+class ExportRequest(BaseModel):
+    filters: List[FilterItem] = []
+    table: Optional[str] = None
+
+
+@app.post("/api/reports/{report_id}/export")
+def export_filtered_data(
+    report_id: str,
+    req: ExportRequest,
+    format: str = Query("xlsx", pattern="^(xlsx|csv)$"),
+) -> StreamingResponse:
+    parsed = REPORTS_STORE.get(report_id)
+    if not parsed:
+        raise HTTPException(status_code=404, detail="Reporte no encontrado o sesión expirada")
+
+    all_tables = parsed.get("_tables", {})
+    if not all_tables:
+        raise HTTPException(status_code=400, detail="Este reporte no contiene tablas exportables")
+
+    filters_dicts = [f.model_dump() for f in req.filters]
+    filtered = _apply_filters(
+        tables=all_tables,
+        relationships=parsed["model"].get("relationships", []),
+        filters=filters_dicts,
+    )
+
+    base_name = os.path.splitext(parsed["filename"])[0]
+    safe_base = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in base_name).strip() or "datos"
+
+    if format == "csv":
+        tname = req.table if req.table and req.table in filtered else next(iter(filtered.keys()))
+        df = filtered[tname]
+        csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
+        return StreamingResponse(
+            io.BytesIO(csv_bytes),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{safe_base}_filtrado.csv"'},
+        )
+
+    # Excel (.xlsx) with one sheet per table (or selected table)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        target_tables = (
+            {req.table: filtered[req.table]}
+            if req.table and req.table in filtered
+            else filtered
+        )
+        for tname, df in target_tables.items():
+            sheet_name = str(tname)[:31] or "Datos"
+            df.to_excel(writer, sheet_name=sheet_name, index=False)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{safe_base}_filtrado.xlsx"'},
+    )
 
 
 @app.get("/api/reports/{report_id}/tables/{table_name}")

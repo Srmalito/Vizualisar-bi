@@ -19,6 +19,7 @@ interface ReportCanvasProps {
   onSelectVisual: (visualId: string | null) => void;
   onMoveResizeVisual: (visualId: string, rect: { x: number; y: number; width: number; height: number }) => void;
   onDropFieldOnVisual: (visualId: string, field: DraggableField) => void;
+  canvasRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 const snap = (val: number) => Math.round(val / 8) * 8;
@@ -38,6 +39,7 @@ export const ReportCanvas: React.FC<ReportCanvasProps> = ({
   onSelectVisual,
   onMoveResizeVisual,
   onDropFieldOnVisual,
+  canvasRef,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [fitScale, setFitScale] = useState(1);
@@ -115,6 +117,7 @@ export const ReportCanvas: React.FC<ReportCanvasProps> = ({
         }}
       >
         <div
+          ref={canvasRef}
           style={{
             width: `${page.width}px`,
             height: `${page.height}px`,

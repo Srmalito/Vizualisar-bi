@@ -29,6 +29,8 @@ export interface TextParagraph {
   runs: TextRun[];
 }
 
+export type DataLabelMode = 'none' | 'value' | 'percent' | 'both';
+
 export interface VisualConfig {
   id: string;
   visualType: string;
@@ -48,6 +50,7 @@ export interface VisualConfig {
   paragraphs: TextParagraph[];
   imageName: string | null;
   filters: unknown[];
+  dataLabelMode?: DataLabelMode;
 }
 
 export interface ReportPage {

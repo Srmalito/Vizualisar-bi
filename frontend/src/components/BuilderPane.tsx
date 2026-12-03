@@ -4,10 +4,12 @@ import {
   BarChart2,
   BarChart3,
   Columns3,
+  Compass,
   Filter,
   GripVertical,
   Hash,
   Layers,
+  LayoutGrid,
   LineChart,
   PieChart,
   Plus,
@@ -15,10 +17,11 @@ import {
   Sigma,
   Table2,
   Trash2,
+  Triangle,
   Type,
   X,
 } from 'lucide-react';
-import type { FieldBinding, PbixReport, VisualConfig } from '../types';
+import type { DataLabelMode, FieldBinding, PbixReport, VisualConfig } from '../types';
 
 export interface DraggableField {
   table: string;
@@ -44,9 +47,19 @@ const VISUAL_TYPES = [
   { id: 'lineChart', label: 'Línea', icon: LineChart },
   { id: 'donutChart', label: 'Dona', icon: PieChart },
   { id: 'pieChart', label: 'Torta', icon: PieChart },
-  { id: 'card', label: 'Tarjeta KPI', icon: Hash },
+  { id: 'funnel', label: 'Embudo', icon: Triangle },
+  { id: 'treemap', label: 'Árbol', icon: LayoutGrid },
+  { id: 'radarChart', label: 'Radar', icon: Compass },
+  { id: 'card', label: 'KPI', icon: Hash },
   { id: 'slicer', label: 'Filtro', icon: Filter },
   { id: 'tableEx', label: 'Tabla', icon: Table2 },
+];
+
+const LABEL_MODES: { value: DataLabelMode; label: string }[] = [
+  { value: 'none', label: 'No' },
+  { value: 'value', label: 'Número' },
+  { value: 'percent', label: '%' },
+  { value: 'both', label: 'Ambos' },
 ];
 
 const AGG_OPTIONS = [
@@ -412,6 +425,44 @@ export const BuilderPane: React.FC<BuilderPaneProps> = ({
               selectedVisual.visualType
             ) && (
               <div className="space-y-2.5">
+                {/* Data Labels Selector (None / Number / % / Both) */}
+                <div>
+                  <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide block mb-1">
+                    Etiquetas de datos
+                  </span>
+                  <div className="grid grid-cols-4 gap-1 bg-slate-100 p-0.5 rounded-lg">
+                    {LABEL_MODES.map((lm) => {
+                      const current =
+                        selectedVisual.dataLabelMode ||
+                        (['pieChart', 'donutChart'].includes(selectedVisual.visualType)
+                          ? 'percent'
+                          : ['funnel', 'treemap'].includes(selectedVisual.visualType)
+                            ? 'both'
+                            : 'value');
+                      const active = current === lm.value;
+                      return (
+                        <button
+                          key={lm.value}
+                          type="button"
+                          onClick={() =>
+                            onUpdateVisual(selectedVisual.id, (v) => ({
+                              ...v,
+                              dataLabelMode: lm.value,
+                            }))
+                          }
+                          className={`py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          {lm.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {renderDropZone('chart-cat', 'Eje / Categoría', 'Category', {
                   placeholder: 'Arrastra dimensión (ej. SEDE, PLANES)',
                 })}
@@ -420,7 +471,7 @@ export const BuilderPane: React.FC<BuilderPaneProps> = ({
                   showAgg: true,
                   placeholder: 'Arrastra métrica o deja vacío para Conteo',
                 })}
-                {!['pieChart', 'donutChart'].includes(selectedVisual.visualType) &&
+                {!['pieChart', 'donutChart', 'funnel', 'treemap'].includes(selectedVisual.visualType) &&
                   renderDropZone('chart-series', 'Leyenda / Serie (opcional)', 'Series', {
                     placeholder: 'Arrastra segunda dimensión (opcional)',
                   })}

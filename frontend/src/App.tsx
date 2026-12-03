@@ -1,24 +1,42 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bookmark,
   Check,
   Database,
+  Download,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
   FileUp,
+  FolderOpen,
   Maximize2,
   Pencil,
   Plus,
   RotateCcw,
+  Save,
   Sparkles,
+  Trash2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { loadDemoPbix, queryReportPage, uploadPbixFile } from './api';
+import { exportFilteredData, loadDemoPbix, queryReportPage, uploadPbixFile } from './api';
 import { BuilderPane, type DraggableField } from './components/BuilderPane';
 import { FiltersPane } from './components/FiltersPane';
 import { ModelDrawer } from './components/ModelDrawer';
 import { ReportCanvas } from './components/ReportCanvas';
 import { UploadLanding } from './components/UploadLanding';
-import type { ActiveFilter, PbixReport, VisualConfig, VisualDataResult } from './types';
+import type { ActiveFilter, PbixReport, ReportPage, VisualConfig, VisualDataResult } from './types';
+import {
+  deleteSavedTemplate,
+  downloadTemplateJson,
+  exportCanvasToPdf,
+  exportCanvasToPng,
+  loadSavedTemplates,
+  remapTemplatePagesToReport,
+  saveTemplateToStorage,
+  type SavedTemplate,
+} from './utils/exportAndTemplates';
 
 export function App() {
   const [report, setReport] = useState<PbixReport | null>(null);
@@ -27,14 +45,26 @@ export function App() {
   const [activeFilters, setActiveFilters] = useState<ActiveFilter[]>([]);
   const [loadingReport, setLoadingReport] = useState(false);
   const [loadingPage, setLoadingPage] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [modelOpen, setModelOpen] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [selectedVisualId, setSelectedVisualId] = useState<string | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [savedTemplates, setSavedTemplates] = useState<SavedTemplate[]>(() => loadSavedTemplates());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const templateFileRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3000);
+  };
 
   const openReport = (rep: PbixReport) => {
     setReport(rep);
@@ -75,7 +105,6 @@ export function App() {
 
   const activePage = report?.pages.find((p) => p.id === activePageId) || report?.pages[0];
 
-  // Signature of visual data-definitions (ignores x/y/width/height so move/resize doesn't re-query backend!)
   const pageDataSignature = useMemo(() => {
     if (!activePage) return '';
     return JSON.stringify(
@@ -90,7 +119,6 @@ export function App() {
   const activeVisualsRef = useRef<VisualConfig[]>([]);
   activeVisualsRef.current = activePage?.visuals || [];
 
-  // Query active page whenever report, page, filters, or visual bindings/types change
   useEffect(() => {
     if (!report || !activePageId) return;
     let cancelled = false;
@@ -156,7 +184,6 @@ export function App() {
     setActiveFilters((prev) => prev.filter((f) => f.id !== filterId));
   }, []);
 
-  // Edit mode mutations
   const handleUpdateVisual = useCallback(
     (visualId: string, updater: (v: VisualConfig) => VisualConfig) => {
       setReport((prev) => {
@@ -249,9 +276,7 @@ export function App() {
     (visualId: string, field: DraggableField) => {
       setSelectedVisualId(visualId);
       handleUpdateVisual(visualId, (v) => {
-        const isNum = field.dtype
-          ? /int|float|double|decimal/i.test(field.dtype)
-          : false;
+        const isNum = field.dtype ? /int|float|double|decimal/i.test(field.dtype) : false;
         const vt = v.visualType;
         const role =
           vt === 'slicer' || vt === 'card' || vt === 'tableEx'
@@ -328,8 +353,92 @@ export function App() {
     setSelectedVisualId(null);
   };
 
-  const selectedVisual =
-    activePage?.visuals.find((v) => v.id === selectedVisualId) || null;
+  // Export Handlers
+  const handleExport = async (kind: 'png' | 'pdf' | 'xlsx' | 'csv') => {
+    if (!report || !activePage) return;
+    setExportMenuOpen(false);
+    setExporting(true);
+    const baseName = `${report.filename.replace(/\.[^.]+$/, '')}_${activePage.displayName}`.replace(
+      /[^a-zA-Z0-9_-]/g,
+      '_'
+    );
+    try {
+      if (kind === 'png' || kind === 'pdf') {
+        if (!canvasRef.current) throw new Error('Lienzo no disponible');
+        const wasEdit = editMode;
+        if (wasEdit) {
+          setSelectedVisualId(null);
+          setEditMode(false);
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (kind === 'png') {
+          await exportCanvasToPng(canvasRef.current, activePage.width, activePage.height, baseName);
+          showToast('Imagen PNG descargada');
+        } else {
+          await exportCanvasToPdf(canvasRef.current, activePage.width, activePage.height, baseName);
+          showToast('Documento PDF descargado');
+        }
+        if (wasEdit) setEditMode(true);
+      } else {
+        await exportFilteredData(
+          report.reportId,
+          activeFilters,
+          kind,
+          report.filename.replace(/\.[^.]+$/, '')
+        );
+        showToast(`Datos filtrados exportados (.${kind})`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error al exportar');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // Template Handlers
+  const handleSaveTemplateLocal = () => {
+    if (!report) return;
+    setTemplateMenuOpen(false);
+    const defaultName = `Tablero ${report.filename.replace(/\.[^.]+$/, '')}`;
+    const name = window.prompt('Nombre para guardar esta plantilla:', defaultName);
+    if (!name) return;
+    const updated = saveTemplateToStorage(name, report.pages);
+    setSavedTemplates(updated);
+    showToast(`Plantilla "${name}" guardada`);
+  };
+
+  const handleExportTemplateJson = () => {
+    if (!report) return;
+    setTemplateMenuOpen(false);
+    downloadTemplateJson(report.filename.replace(/\.[^.]+$/, ''), report.pages);
+    showToast('Plantilla .json descargada');
+  };
+
+  const applyTemplatePages = (pages: ReportPage[], tplName: string) => {
+    if (!report) return;
+    const remapped = remapTemplatePagesToReport(pages, report);
+    setReport((prev) => (prev ? { ...prev, pages: remapped } : prev));
+    setActivePageId(remapped[0]?.id || '');
+    setSelectedVisualId(null);
+    setTemplateMenuOpen(false);
+    showToast(`Plantilla "${tplName}" aplicada`);
+  };
+
+  const handleImportTemplateFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const pages = Array.isArray(parsed) ? parsed : parsed.pages;
+      if (!Array.isArray(pages) || pages.length === 0) {
+        throw new Error('Archivo de plantilla inválido');
+      }
+      applyTemplatePages(pages, parsed.name || file.name);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error al importar plantilla');
+    }
+  };
+
+  const selectedVisual = activePage?.visuals.find((v) => v.id === selectedVisualId) || null;
 
   const adjustZoom = (delta: number) => {
     setZoomMode((cur) => {
@@ -339,9 +448,15 @@ export function App() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-100 overflow-hidden select-none">
+    <div
+      className="h-screen w-screen flex flex-col bg-slate-100 overflow-hidden select-none"
+      onClick={() => {
+        if (exportMenuOpen) setExportMenuOpen(false);
+        if (templateMenuOpen) setTemplateMenuOpen(false);
+      }}
+    >
       {/* Top Toolbar */}
-      <header className="h-12 bg-slate-900 text-white px-4 flex items-center justify-between gap-3 shrink-0 shadow-sm z-30">
+      <header className="h-12 bg-slate-900 text-white px-4 flex items-center justify-between gap-2 shrink-0 shadow-sm z-30">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2 font-bold text-sm tracking-tight shrink-0">
             <span className="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center">
@@ -353,14 +468,14 @@ export function App() {
           {report && (
             <>
               <span className="text-slate-600">/</span>
-              <span className="text-xs font-medium text-slate-200 truncate max-w-[220px]" title={report.filename}>
+              <span className="text-xs font-medium text-slate-200 truncate max-w-[180px]" title={report.filename}>
                 {report.filename}
               </span>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {report && (
             <>
               {/* Edit Mode Toggle */}
@@ -371,7 +486,7 @@ export function App() {
                     return !m;
                   });
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   editMode
                     ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                     : 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300'
@@ -381,8 +496,144 @@ export function App() {
                 <span>{editMode ? 'Listo (Ver)' : 'Editar gráficos'}</span>
               </button>
 
+              {/* Export Dropdown */}
+              <div className="relative" onClick={(e) => e.stopPropagation()}>
+                <button
+                  disabled={exporting}
+                  onClick={() => {
+                    setExportMenuOpen((o) => !o);
+                    setTemplateMenuOpen(false);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" />
+                  <span className="hidden lg:inline">{exporting ? 'Exportando...' : 'Exportar'}</span>
+                </button>
+                {exportMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-56 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 py-1.5 z-50 text-xs">
+                    <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Página actual
+                    </div>
+                    <button
+                      onClick={() => handleExport('png')}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileImage className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Descargar imagen PNG</span>
+                    </button>
+                    <button
+                      onClick={() => handleExport('pdf')}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-rose-600" />
+                      <span>Descargar documento PDF</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Datos {activeFilters.length > 0 ? `(con ${activeFilters.length} filtros)` : '(todos)'}
+                    </div>
+                    <button
+                      onClick={() => handleExport('xlsx')}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Exportar Excel (.xlsx)</span>
+                    </button>
+                    <button
+                      onClick={() => handleExport('csv')}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600" />
+                      <span>Exportar CSV (.csv)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Templates Dropdown */}
+              <div className="relative" onClick={(e) => e.stopPropagation()}>
+                <button
+                  onClick={() => {
+                    setTemplateMenuOpen((o) => !o);
+                    setExportMenuOpen(false);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+                >
+                  <Bookmark className="w-3.5 h-3.5 text-violet-400" />
+                  <span className="hidden lg:inline">Plantillas</span>
+                </button>
+                <input
+                  ref={templateFileRef}
+                  type="file"
+                  accept=".json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleImportTemplateFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                {templateMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-64 bg-white text-slate-800 rounded-xl shadow-2xl border border-slate-200 py-1.5 z-50 text-xs">
+                    <button
+                      onClick={handleSaveTemplateLocal}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 font-medium cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Guardar tablero actual</span>
+                    </button>
+                    <button
+                      onClick={handleExportTemplateJson}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Descargar plantilla (.json)</span>
+                    </button>
+                    <button
+                      onClick={() => templateFileRef.current?.click()}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Importar plantilla (.json)</span>
+                    </button>
+
+                    {savedTemplates.length > 0 && (
+                      <>
+                        <div className="my-1 border-t border-slate-100" />
+                        <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Plantillas guardadas
+                        </div>
+                        <div className="max-h-48 overflow-y-auto">
+                          {savedTemplates.map((tpl) => (
+                            <div
+                              key={tpl.id}
+                              className="px-3 py-1.5 hover:bg-slate-50 flex items-center justify-between gap-2"
+                            >
+                              <button
+                                onClick={() => applyTemplatePages(tpl.pages, tpl.name)}
+                                className="flex-1 text-left truncate text-slate-700 hover:text-blue-600 font-medium cursor-pointer"
+                                title={`Aplicar plantilla (${tpl.pages.length} páginas)`}
+                              >
+                                {tpl.name}
+                              </button>
+                              <button
+                                onClick={() => setSavedTemplates(deleteSavedTemplate(tpl.id))}
+                                className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer"
+                                title="Eliminar plantilla"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Zoom controls */}
-              <div className="hidden sm:flex items-center bg-slate-800 rounded-lg p-0.5 border border-slate-700">
+              <div className="hidden xl:flex items-center bg-slate-800 rounded-lg p-0.5 border border-slate-700">
                 <button
                   onClick={() => adjustZoom(-0.1)}
                   className="p-1.5 rounded hover:bg-slate-700 text-slate-300"
@@ -411,19 +662,20 @@ export function App() {
               {activeFilters.length > 0 && (
                 <button
                   onClick={() => setActiveFilters([])}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium transition-colors"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Limpiar ({activeFilters.length})</span>
+                  <span>({activeFilters.length})</span>
                 </button>
               )}
 
               <button
                 onClick={() => setModelOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+                title="Modelo y Datos"
               >
                 <Database className="w-3.5 h-3.5 text-amber-400" />
-                <span className="hidden md:inline">Modelo y Datos</span>
+                <span className="hidden md:inline">Datos</span>
               </button>
             </>
           )}
@@ -444,7 +696,7 @@ export function App() {
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors cursor-pointer"
           >
             <FileUp className="w-3.5 h-3.5" />
-            <span>Abrir archivo</span>
+            <span>Abrir</span>
           </button>
 
           {!report && (
@@ -485,6 +737,7 @@ export function App() {
               onSelectVisual={setSelectedVisualId}
               onMoveResizeVisual={handleMoveResizeVisual}
               onDropFieldOnVisual={handleDropFieldOnVisual}
+              canvasRef={canvasRef}
             />
 
             {editMode ? (
@@ -552,6 +805,13 @@ export function App() {
 
           <ModelDrawer report={report} open={modelOpen} onClose={() => setModelOpen(false)} />
         </>
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-medium px-4 py-2 rounded-full shadow-xl z-50">
+          {toast}
+        </div>
       )}
     </div>
   );
